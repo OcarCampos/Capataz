@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -90,6 +91,7 @@ type serviceRuntime struct {
 	railEntries *ui.Signal[[]*serviceEntry]
 	loaded      *ui.Signal[[]*serviceEntry]
 	activeID    *ui.Signal[string]
+	appRSSKB    *ui.Signal[int64]
 	deps        runtimeDeps
 }
 
@@ -116,10 +118,11 @@ func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime 
 		deps.LoadMod = mods.LoadForService
 	}
 	rt := &serviceRuntime{
-		byID:    make(map[string]*serviceEntry, len(specs)),
-		loading: make(map[*serviceEntry]bool),
-		loaded:  ui.NewSignalFunc[[]*serviceEntry](nil, nil),
-		deps:    deps,
+		byID:     make(map[string]*serviceEntry, len(specs)),
+		loading:  make(map[*serviceEntry]bool),
+		loaded:   ui.NewSignalFunc[[]*serviceEntry](nil, nil),
+		appRSSKB: ui.NewSignal(int64(0)),
+		deps:     deps,
 	}
 	entries := make([]*serviceEntry, 0, len(specs))
 	for _, spec := range specs {
@@ -142,6 +145,7 @@ func (r *serviceRuntime) RailEntries() func() []*serviceEntry { return r.railEnt
 func (r *serviceRuntime) RailSnapshot() []*serviceEntry       { return r.railEntries.Peek() }
 func (r *serviceRuntime) Loaded() *ui.Signal[[]*serviceEntry] { return r.loaded }
 func (r *serviceRuntime) ActiveID() ui.Reader[string]         { return r.activeID }
+func (r *serviceRuntime) AppRSSKB() ui.Reader[int64]          { return r.appRSSKB }
 func (r *serviceRuntime) SetActiveID(id string)               { r.activeID.Set(id) }
 
 func (r *serviceRuntime) RevokeToken(id string) {
@@ -569,6 +573,9 @@ func (r *serviceRuntime) IdleSuspendCandidates(now time.Time, idleMinutes int) [
 }
 
 func (r *serviceRuntime) PollResourcesAndIdle(now time.Time) {
+	if kb, ok := services.ProcessTreeRSSKB(os.Getpid()); ok {
+		r.appRSSKB.Set(kb)
+	}
 	for _, e := range r.Snapshot() {
 		pid := e.pid.Peek()
 		if pid <= 0 {
@@ -605,6 +612,16 @@ func (r *serviceRuntime) PollResourcesAndIdle(now time.Time) {
 
 func (r *serviceRuntime) StartResourceMonitor(stop <-chan struct{}) {
 	go func() {
+		initial := time.NewTimer(3 * time.Second)
+		defer initial.Stop()
+		select {
+		case <-stop:
+			return
+		case now := <-initial.C:
+			r.deps.RunOnMain(func() {
+				r.PollResourcesAndIdle(now)
+			})
+		}
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {

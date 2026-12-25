@@ -461,14 +461,7 @@ func (a *capatazApp) view() {
 						if e == nil {
 							return ""
 						}
-						pidText := "PID n/a"
-						if p := e.pid.Get(); p > 0 {
-							pidText = fmt.Sprintf("PID %d", p)
-							if kb := e.rssKB.Get(); kb > 0 {
-								pidText = fmt.Sprintf("%s (%s)", pidText, services.FormatMB(kb))
-							}
-						}
-						return fmt.Sprintf("%s | %s", pidText, services.ShortURL(e.url.Get(), 64))
+						return formatStatusLeft(e.pid.Get(), e.rssKB.Get(), a.runtime.AppRSSKB().Get(), e.url.Get())
 					}).Style(metaSt)
 					ui.Spacer()
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -540,6 +533,21 @@ func (a *capatazApp) setupTray() {
 		a.win.Focus()
 	})
 	a.tray = tray
+}
+
+func formatStatusLeft(pid int, svcRSSKB, appRSSKB int64, rawURL string) string {
+	short := services.ShortURL(rawURL, 64)
+	if pid > 0 {
+		pidText := fmt.Sprintf("PID %d", pid)
+		if svcRSSKB > 0 {
+			pidText = fmt.Sprintf("%s (%s)", pidText, services.FormatMB(svcRSSKB))
+		}
+		return fmt.Sprintf("%s | %s", pidText, short)
+	}
+	if appRSSKB > 0 {
+		return fmt.Sprintf("RAM %s | %s", services.FormatMB(appRSSKB), short)
+	}
+	return short
 }
 
 func loadedRowKey(r *serviceRuntime, e *serviceEntry) string {

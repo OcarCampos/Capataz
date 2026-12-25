@@ -470,3 +470,27 @@ func TestValidateOptions(t *testing.T) {
 		t.Fatal("expected invalid hostname label option to be rejected")
 	}
 }
+
+func TestSumProcessTreeRSSKB(t *testing.T) {
+	procs := map[int]procStatus{
+		100: {ppid: 1, rssKB: 40000, hasRSS: true},
+		200: {ppid: 100, rssKB: 120000, hasRSS: true},
+		201: {ppid: 100, rssKB: 80000, hasRSS: true},
+		300: {ppid: 200, rssKB: 50000, hasRSS: true},
+		999: {ppid: 1, rssKB: 500000, hasRSS: true},
+	}
+	got, ok := sumProcessTreeRSSKB(100, procs)
+	if !ok || got != 290000 {
+		t.Fatalf("sumProcessTreeRSSKB(100) = (%d, %v), want (290000, true)", got, ok)
+	}
+	if _, ok := sumProcessTreeRSSKB(777, procs); ok {
+		t.Fatal("missing root PID should return false")
+	}
+}
+
+func TestParseProcStatus(t *testing.T) {
+	st, ok := parseProcStatus("Name:\tcapataz\nPPid:\t42\nVmRSS:\t  123456 kB\n")
+	if !ok || st.ppid != 42 || !st.hasRSS || st.rssKB != 123456 {
+		t.Fatalf("parseProcStatus() = (%+v, %v), want ppid=42 rssKB=123456", st, ok)
+	}
+}

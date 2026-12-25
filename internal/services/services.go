@@ -173,21 +173,76 @@ func ParseUnreadCount(title string) int {
 }
 
 func parseVmRSSKB(status string) (int64, bool) {
+	st, ok := parseProcStatus(status)
+	return st.rssKB, ok && st.hasRSS
+}
+
+type procStatus struct {
+	ppid   int
+	rssKB  int64
+	hasRSS bool
+}
+
+func parseProcStatus(status string) (procStatus, bool) {
+	var st procStatus
+	found := false
 	for _, line := range strings.Split(status, "\n") {
-		if !strings.HasPrefix(line, "VmRSS:") {
-			continue
+		switch {
+		case strings.HasPrefix(line, "PPid:"):
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if p, err := strconv.Atoi(fields[1]); err == nil && p >= 0 {
+					st.ppid = p
+					found = true
+				}
+			}
+		case strings.HasPrefix(line, "VmRSS:"):
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				if kb, err := strconv.ParseInt(fields[1], 10, 64); err == nil && kb >= 0 {
+					st.rssKB = kb
+					st.hasRSS = true
+					found = true
+				}
+			}
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			return 0, false
-		}
-		kb, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil || kb < 0 {
-			return 0, false
-		}
-		return kb, true
 	}
-	return 0, false
+	return st, found
+}
+
+func sumProcessTreeRSSKB(rootPID int, procs map[int]procStatus) (int64, bool) {
+	if rootPID <= 0 {
+		return 0, false
+	}
+	if _, ok := procs[rootPID]; !ok {
+		return 0, false
+	}
+	children := make(map[int][]int, len(procs))
+	for pid, st := range procs {
+		if st.ppid > 0 && st.ppid != pid {
+			children[st.ppid] = append(children[st.ppid], pid)
+		}
+	}
+	seen := map[int]struct{}{rootPID: {}}
+	queue := []int{rootPID}
+	var total int64
+	hasAny := false
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		if st, ok := procs[pid]; ok && st.hasRSS {
+			total += st.rssKB
+			hasAny = true
+		}
+		for _, child := range children[pid] {
+			if _, dup := seen[child]; dup {
+				continue
+			}
+			seen[child] = struct{}{}
+			queue = append(queue, child)
+		}
+	}
+	return total, hasAny && total > 0
 }
 
 // SumUniqueRSSKB totals resident memory in KiB across distinct positive PIDs.

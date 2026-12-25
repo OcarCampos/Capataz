@@ -6,3 +6,8 @@ package services
 func ProcessRSSKB(int) (int64, bool) {
 	return 0, false
 }
+
+// ProcessTreeRSSKB reports false on platforms without procfs VmRSS support.
+func ProcessTreeRSSKB(int) (int64, bool) {
+	return 0, false
+}

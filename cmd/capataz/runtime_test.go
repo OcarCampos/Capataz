@@ -146,3 +146,26 @@ func TestRuntimeCanLoadFalseIsSilent(t *testing.T) {
 		t.Fatalf("CanLoad false: calls=%d statuses=%v, want silent", factory.Calls(), statuses)
 	}
 }
+
+func TestFormatStatusLeft(t *testing.T) {
+	cases := []struct {
+		name     string
+		pid      int
+		svcRSSKB int64
+		appRSSKB int64
+		url      string
+		want     string
+	}{
+		{"pid with service rss", 1234, 204800, 512000, "https://mail.google.com/", "PID 1234 (200 MB) | https://mail.google.com/"},
+		{"pid without rss", 1234, 0, 512000, "https://mail.google.com/", "PID 1234 | https://mail.google.com/"},
+		{"no pid with app tree rss", 0, 0, 421888, "https://mail.google.com/", "RAM 412 MB | https://mail.google.com/"},
+		{"no pid and no rss omits PID n/a", 0, 0, 0, "https://mail.google.com/", "https://mail.google.com/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatStatusLeft(tc.pid, tc.svcRSSKB, tc.appRSSKB, tc.url); got != tc.want {
+				t.Fatalf("formatStatusLeft() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
