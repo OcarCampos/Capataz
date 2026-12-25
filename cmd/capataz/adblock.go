@@ -72,6 +72,9 @@ func (c *adblockController) Close() {
 }
 
 func closeOnce(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
 	select {
 	case <-ch:
 	default:

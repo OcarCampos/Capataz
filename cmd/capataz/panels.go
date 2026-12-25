@@ -391,6 +391,7 @@ func (a *capatazApp) openServices() {
 }
 
 func (a *capatazApp) openSettings() {
+	a.refreshTrayHost()
 	a.panels.setUA.Set(a.appCfg.UserAgent)
 	a.panels.setGlobalMods.Set(strings.Join(a.appCfg.GlobalMods, ", "))
 	a.panels.setCloseToTray.Set(a.appCfg.CloseToTray)

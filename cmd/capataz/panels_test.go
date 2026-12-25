@@ -18,6 +18,7 @@ func newTestApp(t *testing.T, specs ...services.Spec) *capatazApp {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	app := newCapatazApp(specs, services.AppConfig{})
 	app.iconLoader = nil
+	app.trayHostCheck = nil
 	return app
 }
 

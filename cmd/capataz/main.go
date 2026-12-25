@@ -128,6 +128,15 @@ func (a *capatazApp) trayHostOK() bool {
 	return a.trayHost.Get()
 }
 
+func (a *capatazApp) refreshTrayHost() bool {
+	if a.trayHostCheck == nil {
+		return a.trayHost.Peek()
+	}
+	ok := a.trayHostCheck()
+	a.trayHost.Set(ok)
+	return ok
+}
+
 func (a *capatazApp) updateTraySummary() {
 	if a.tray == nil {
 		return
@@ -626,22 +635,21 @@ func main() {
 			Content:         ui.View(app.view),
 		})
 		app.win.OnClose(func(e *mygo.CloseEvent) {
-			hostOK := app.trayHost.Peek()
+			if app.quitting || !app.appCfg.CloseToTray {
+				return
+			}
+			hostOK := app.refreshTrayHost()
 			if shouldHideOnClose(app.quitting, app.appCfg.CloseToTray, app.tray != nil, hostOK) {
 				e.PreventDefault()
 				app.win.Hide()
 				return
 			}
-			if !app.quitting && app.appCfg.CloseToTray {
-				log.Print("tray event=close_to_tray_skipped reason=no_tray_host")
-			}
+			log.Print("tray event=close_to_tray_skipped reason=no_tray_host")
 		})
 		app.win.OnBlur(func() { app.cmdHeld.Set(false) })
 		watchNativeModifier(app)
 		app.setupTray()
-		if app.trayHostCheck != nil {
-			app.trayHost.Set(app.trayHostCheck())
-		}
+		app.refreshTrayHost()
 		app.startAdBlock()
 		app.runtime.StartResourceMonitor(stopMonitor)
 

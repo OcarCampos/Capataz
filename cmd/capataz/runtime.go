@@ -304,7 +304,8 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		log.Printf("service=%s event=mod_loaded id=%s version=%s", e.spec.ID, mod.Manifest.ID, mod.Manifest.Version)
 	}
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-		switch decideNavigation(e.spec, mod, navigationRequest{URL: req.URL, UserInitiated: req.UserInitiated, IsWindowOpen: true}) {
+		spec := r.Spec(e)
+		switch decideNavigation(spec, mod, navigationRequest{URL: req.URL, UserInitiated: req.UserInitiated, IsWindowOpen: true}) {
 		case navOpenPopup:
 			w, h := req.Width, req.Height
 			if w <= 0 {
@@ -315,7 +316,7 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 			}
 			return &mygo.WindowOptions{
 				Parent: r.parentWindow(),
-				Title:  e.spec.Name,
+				Title:  spec.Name,
 				Width:  w,
 				Height: h,
 			}
@@ -323,7 +324,7 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 			target := req.URL
 			r.deps.RunOnMain(func() {
 				if err := page.LoadURL(target); err != nil {
-					log.Printf("service=%s event=in_app_nav_error url=%s err=%v", e.spec.ID, target, err)
+					log.Printf("service=%s event=in_app_nav_error url=%s err=%v", spec.ID, target, err)
 				}
 			})
 		case navOpenExternal:
@@ -335,7 +336,7 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		return nil
 	})
 	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
-		if decideNavigation(e.spec, mod, navigationRequest{URL: ev.URL, UserInitiated: ev.UserInitiated}) != navOpenExternal {
+		if decideNavigation(r.Spec(e), mod, navigationRequest{URL: ev.URL, UserInitiated: ev.UserInitiated}) != navOpenExternal {
 			return
 		}
 		ev.PreventDefault()
