@@ -6,7 +6,6 @@ import (
 	"os"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -183,15 +182,7 @@ type panelState struct {
 	removeTargetID    *ui.Signal[string]
 	removeTargetLabel *ui.Signal[string]
 
-	// Settings editor fields.
-	setUA          *ui.Signal[string]
-	setGlobalMods  *ui.Signal[string]
-	setCloseToTray *ui.Signal[bool]
-	setIdleSuspend *ui.Signal[string]
-	setAdBlock     *ui.Signal[bool]
-	adListEnabled  map[string]*ui.Signal[bool]
-
-	adBlockGlobal bool
+	settings *settingsForm
 }
 
 func newPanelState(entries []*serviceEntry, cfg services.AppConfig, svcList func() []*serviceEntry) *panelState {
@@ -222,28 +213,15 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig, svcList func
 		removeDeleteData:  ui.NewSignal(false),
 		removeTargetID:    ui.NewSignal(""),
 		removeTargetLabel: ui.NewSignal(""),
-		setUA:             ui.NewSignal(cfg.UserAgent),
-		setGlobalMods:     ui.NewSignal(strings.Join(cfg.GlobalMods, ", ")),
-		setCloseToTray:    ui.NewSignal(cfg.CloseToTray),
-		setIdleSuspend:    ui.NewSignal(strconv.Itoa(cfg.IdleSuspendMinutes)),
-		setAdBlock:        ui.NewSignal(cfg.AdBlockEnabled()),
-		adBlockGlobal:     cfg.AdBlockEnabled(),
-		adListEnabled:     make(map[string]*ui.Signal[bool]),
-	}
-	disabled := make(map[string]bool, len(cfg.AdBlockDisabledLists))
-	for _, id := range cfg.AdBlockDisabledLists {
-		disabled[id] = true
-	}
-	for _, src := range adblock.DefaultSources() {
-		ps.adListEnabled[src.ID] = ui.NewSignal(!disabled[src.ID])
+		settings:          newSettingsForm(cfg),
 	}
 	if len(entries) > 0 {
-		ps.loadEntry(entries[0])
+		ps.loadEntry(entries[0], cfg.AdBlockEnabled())
 	}
 	return ps
 }
 
-func (ps *panelState) loadEntry(e *serviceEntry) {
+func (ps *panelState) loadEntry(e *serviceEntry, globalAdBlock bool) {
 	if e == nil {
 		return
 	}
@@ -254,7 +232,7 @@ func (ps *panelState) loadEntry(e *serviceEntry) {
 	ps.editHosts.Set(strings.Join(e.spec.InAppHosts, ", "))
 	ps.editEnabled.Set(!e.spec.Disabled)
 	ps.editModEnabled.Set(!e.spec.ModDisabled)
-	ps.editAdBlock.Set(e.spec.EffectiveAdBlock(ps.adBlockGlobal))
+	ps.editAdBlock.Set(e.spec.EffectiveAdBlock(globalAdBlock))
 	for _, sig := range ps.editOpts {
 		sig.Set("")
 	}
@@ -384,7 +362,7 @@ func (ps *panelState) secretInput(serviceID, name string) *ui.Signal[string] {
 
 func (a *capatazApp) openServices() {
 	if e := a.selectedPanelEntry(); e != nil {
-		a.panels.loadEntry(e)
+		a.panels.loadEntry(e, a.appCfg.AdBlockEnabled())
 	}
 	a.panelMode.Set(panelServices)
 	a.status.Set("Services & Mods")
@@ -392,21 +370,7 @@ func (a *capatazApp) openServices() {
 
 func (a *capatazApp) openSettings() {
 	a.refreshTrayHost()
-	a.panels.setUA.Set(a.appCfg.UserAgent)
-	a.panels.setGlobalMods.Set(strings.Join(a.appCfg.GlobalMods, ", "))
-	a.panels.setCloseToTray.Set(a.appCfg.CloseToTray)
-	a.panels.setIdleSuspend.Set(strconv.Itoa(a.appCfg.IdleSuspendMinutes))
-	a.panels.setAdBlock.Set(a.appCfg.AdBlockEnabled())
-	a.panels.adBlockGlobal = a.appCfg.AdBlockEnabled()
-	disabled := make(map[string]bool, len(a.appCfg.AdBlockDisabledLists))
-	for _, id := range a.appCfg.AdBlockDisabledLists {
-		disabled[id] = true
-	}
-	for _, src := range adblock.DefaultSources() {
-		if sig := a.panels.adListEnabled[src.ID]; sig != nil {
-			sig.Set(!disabled[src.ID])
-		}
-	}
+	a.panels.settings.Load(a.appCfg)
 	a.panelMode.Set(panelSettings)
 	a.status.Set("Settings")
 }
@@ -440,7 +404,7 @@ func (a *capatazApp) saveSelectedService() {
 	if e == nil {
 		return
 	}
-	oldSpec := a.runtime.Spec(e)
+	oldSpec := e.spec
 	nextSpec := oldSpec
 	nextSpec.Name = strings.TrimSpace(a.panels.editName.Peek())
 	if nextSpec.Name == "" {
@@ -502,16 +466,17 @@ func (a *capatazApp) confirmAddService() {
 			spec.Options = opts
 		}
 	}
-	entry, err := a.catalog.Add(spec)
+	entry, eff, err := a.catalog.Add(spec, a.appCfg.AdBlockEnabled())
 	if err != nil {
 		a.status.Set("Add failed: " + err.Error())
 		log.Printf("services save: %v", err)
 		return
 	}
-	a.panels.loadEntry(entry)
+	a.panels.loadEntry(entry, a.appCfg.AdBlockEnabled())
 	a.panels.addOpen.Set(false)
 	a.refreshMenuLabels()
 	a.status.Set("Added " + spec.Name + " (saved to services.json)")
+	a.catalog.Apply(eff, a.applyAdblockChange)
 	a.startLoadIcon(entry)
 }
 
@@ -531,7 +496,7 @@ func (a *capatazApp) confirmRemoveService() {
 	a.panels.removeDeleteData.Set(false)
 	next := a.runtime.Snapshot()
 	if len(next) > 0 {
-		a.panels.loadEntry(next[0])
+		a.panels.loadEntry(next[0], a.appCfg.AdBlockEnabled())
 	} else {
 		a.panels.selectedID.Set("")
 	}
@@ -579,7 +544,7 @@ func (a *capatazApp) servicesPanel() {
 					}
 					return panelRowSt
 				})).OnClick(func() {
-					a.panels.loadEntry(e)
+					a.panels.loadEntry(e, a.appCfg.AdBlockEnabled())
 				}).Children(func() {
 					ui.Box().Style(miniTileSt).Children(func() {
 						ui.Show(func() bool { return e.icon.Get() != nil }, func() {
@@ -804,31 +769,31 @@ func (a *capatazApp) settingsPanel() {
 
 		ui.Column().Style(settingsCardSt).Children(func() {
 			ui.Text("General").Style(s.FontSize(14), s.FontWeight(s.Semibold))
-			ui.Switch(a.panels.setCloseToTray, "Close window to system tray")
+			ui.Switch(a.panels.settings.closeToTray, "Close window to system tray")
 			ui.Show(func() bool {
-				return runtime.GOOS == "linux" && a.panels.setCloseToTray.Get() && !a.trayHostOK()
+				return runtime.GOOS == "linux" && a.panels.settings.closeToTray.Get() && !a.trayHostOK()
 			}, func() {
 				ui.Text("No system tray host detected (on GNOME, enable AppIndicator support). Closing will quit Capataz.").Style(metaSt)
 			})
 			ui.Text("Default User-Agent").Style(fieldLabelSt)
-			ui.TextInput(a.panels.setUA).Placeholder(services.DefaultUserAgent()).Style(inputSt)
+			ui.TextInput(a.panels.settings.userAgent).Placeholder(services.DefaultUserAgent()).Style(inputSt)
 			ui.Text("Global mods (comma-separated mod IDs enabled for all services)").Style(fieldLabelSt)
-			ui.TextInput(a.panels.setGlobalMods).Placeholder("dark-scrollbars").Style(inputSt)
+			ui.TextInput(a.panels.settings.globalMods).Placeholder("dark-scrollbars").Style(inputSt)
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
-					a.panels.setUA.Set("")
+					a.panels.settings.userAgent.Set("")
 				}).Children(func() { ui.Text("Reset User-Agent to Default") })
 			})
 			ui.Text("Auto-hibernate idle Services (minutes, 0 = off)").Style(fieldLabelSt)
-			ui.TextInput(a.panels.setIdleSuspend).Placeholder("0").Style(inputSt)
+			ui.TextInput(a.panels.settings.idleSuspend).Placeholder("0").Style(inputSt)
 		})
 
 		ui.Column().Style(settingsCardSt).Children(func() {
 			ui.Text("Ad Blocking").Style(s.FontSize(14), s.FontWeight(s.Semibold))
-			ui.Switch(a.panels.setAdBlock, "Block ads and trackers")
+			ui.Switch(a.panels.settings.adBlock, "Block ads and trackers")
 			ui.Text("Filter lists (reloaded live on save)").Style(fieldLabelSt)
 			for _, src := range adblock.DefaultSources() {
-				sig := a.panels.adListEnabled[src.ID]
+				sig := a.panels.settings.adListEnabled[src.ID]
 				if sig == nil {
 					continue
 				}
@@ -888,55 +853,30 @@ func (a *capatazApp) settingsPanel() {
 
 		ui.Row().Style(s.Justify(s.End)).Children(func() {
 			ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
-				adBlock := a.panels.setAdBlock.Peek()
-				var disabledLists []string
-				for _, src := range adblock.DefaultSources() {
-					if sig := a.panels.adListEnabled[src.ID]; sig != nil && !sig.Peek() {
-						disabledLists = append(disabledLists, src.ID)
-					}
-				}
-				idleRaw := strings.TrimSpace(a.panels.setIdleSuspend.Peek())
-				idleMins := 0
-				if idleRaw != "" {
-					n, err := strconv.Atoi(idleRaw)
-					if err != nil || n < 0 || n > services.MaxIdleSuspendMinutes {
-						a.status.Set("Save failed: auto-hibernate minutes must be 0..10080")
-						return
-					}
-					idleMins = n
-				}
-				cfg := services.AppConfig{
-					UserAgent:            strings.TrimSpace(a.panels.setUA.Peek()),
-					GlobalMods:           splitCSV(a.panels.setGlobalMods.Peek()),
-					CloseToTray:          a.panels.setCloseToTray.Peek(),
-					IdleSuspendMinutes:   idleMins,
-					AdBlock:              &adBlock,
-					AdBlockDisabledLists: disabledLists,
+				cfg, err := a.panels.settings.Config()
+				if err != nil {
+					a.status.Set("Save failed: " + err.Error())
+					return
 				}
 				if err := services.SaveAppConfig(cfg); err != nil {
 					a.status.Set("Save failed: " + err.Error())
 					return
 				}
-				prevAdBlock := a.appCfg.AdBlockEnabled()
-				prevDisabled := strings.Join(a.appCfg.AdBlockDisabledLists, ",")
-				prevGlobal := strings.Join(a.appCfg.GlobalMods, ",")
-				prevUA := a.appCfg.EffectiveUserAgent()
+				eff := settingsDiff(a.appCfg, cfg)
 				a.appCfg = cfg
-				a.panels.adBlockGlobal = cfg.AdBlockEnabled()
 				a.userAgent = cfg.EffectiveUserAgent()
-				reloaded := prevGlobal != strings.Join(cfg.GlobalMods, ",") || prevUA != cfg.EffectiveUserAgent()
-				adblockChanged := prevAdBlock != cfg.AdBlockEnabled() || prevDisabled != strings.Join(cfg.AdBlockDisabledLists, ",")
-				if reloaded && adblockChanged {
-					a.reloadAdBlock(false)
+				switch {
+				case eff.ReloadServices && eff.AdblockChanged:
+					a.reloadAdBlock()
 					a.runtime.ReloadLoaded()
 					a.status.Set("Saved config.json and reloading services and ad blocking")
-				} else if reloaded {
+				case eff.ReloadServices:
 					a.runtime.ReloadLoaded()
 					a.status.Set("Saved config.json and reloaded services")
-				} else if adblockChanged {
-					a.reloadAdBlock(true)
+				case eff.AdblockChanged:
+					a.reloadAdBlock()
 					a.status.Set("Saved config.json and reloading ad blocking")
-				} else {
+				default:
 					a.status.Set("Saved config.json")
 				}
 			}).Children(func() { ui.Text("Save Changes") })

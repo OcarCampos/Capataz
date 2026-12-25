@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EstebanForge/Capataz/internal/adblock"
 	"github.com/EstebanForge/Capataz/internal/services"
 )
 
@@ -69,7 +70,7 @@ func TestServiceDetailPaneFollowsSelection(t *testing.T) {
 	mustShow(t, tt.Texts(), "Session: svc-alpha")
 	mustNotShow(t, tt.Texts(), "Session: svc-beta")
 
-	app.panels.loadEntry(app.panels.svcList()[1])
+	app.panels.loadEntry(app.panels.svcList()[1], true)
 	tt.Advance(100 * time.Millisecond)
 
 	texts := tt.Texts()
@@ -85,7 +86,7 @@ func TestAdBlockStatusTextFollowsSignal(t *testing.T) {
 
 	mustShow(t, tt.Texts(), "Not loaded yet")
 
-	app.adblock.status.Set([]adListStatus{
+	app.adblock.status.Set([]adblock.ListStatus{
 		{ID: "easylist", Name: "EasyList", Kept: 41, Dropped: 7, Ready: true},
 	})
 	tt.Advance(100 * time.Millisecond)
@@ -468,18 +469,25 @@ func TestHideOrRemoveActiveSwitchesToNextEnabled(t *testing.T) {
 		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
 	)
 	app.runtime.SetActiveID("gmail")
-	app.panels.loadEntry(app.runtime.ByID("gmail"))
+	app.panelMode.Set(panelServices)
+	app.panels.loadEntry(app.runtime.ByID("gmail"), true)
 	app.panels.editEnabled.Set(false)
 	app.saveSelectedService()
 
 	if got := app.runtime.ActiveID().Peek(); got != "jira" {
 		t.Fatalf("after hiding active, activeID = %q, want jira", got)
 	}
+	if got := app.panelMode.Peek(); got != panelServices {
+		t.Fatalf("hiding active service changed panelMode to %q", got)
+	}
 
 	app.panels.removeTargetID.Set("jira")
 	app.confirmRemoveService()
 	if got := app.runtime.ActiveID().Peek(); got != "" {
 		t.Fatalf("after removing last enabled service, activeID = %q, want empty", got)
+	}
+	if got := app.panelMode.Peek(); got != panelServices {
+		t.Fatalf("removing active service changed panelMode to %q", got)
 	}
 }
 

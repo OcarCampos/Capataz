@@ -146,7 +146,7 @@ func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime 
 
 func (r *serviceRuntime) RailEntries() func() []*serviceEntry { return r.railEntries.Get }
 func (r *serviceRuntime) RailSnapshot() []*serviceEntry       { return r.railEntries.Peek() }
-func (r *serviceRuntime) Loaded() *ui.Signal[[]*serviceEntry] { return r.loaded }
+func (r *serviceRuntime) Loaded() func() []*serviceEntry      { return r.loaded.Get }
 func (r *serviceRuntime) ActiveID() ui.Reader[string]         { return r.activeID }
 func (r *serviceRuntime) AppRSSKB() ui.Reader[int64]          { return r.appRSSKB }
 func (r *serviceRuntime) SetActiveID(id string)               { r.activeID.Set(id) }
@@ -168,9 +168,11 @@ func (r *serviceRuntime) SetUnread(serviceID string, count int) {
 	}
 }
 
-// Spec and UpdateSpec follow the main-thread ownership rule: Service specs are
-// read and written on the main thread only.
-func (r *serviceRuntime) Spec(e *serviceEntry) services.Spec {
+// UpdateSpec follows the main-thread ownership rule and refreshes the
+// reactive name and disabled signals.
+func (r *serviceRuntime) specOf(e *serviceEntry) services.Spec {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if e == nil {
 		return services.Spec{}
 	}
@@ -205,7 +207,7 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	}
 
 	if r.deps.Adblock != nil && r.deps.Adblock.Pending(e, r.deps.AdBlockEnabled()) {
-		if !r.BeginLoading(e) {
+		if !r.beginLoading(e) {
 			return
 		}
 		e.applyLifecycle(eventAdBlockWaitStarted)
@@ -217,8 +219,12 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 				r.deps.Adblock.MarkTimedOut(readyCh)
 			}
 			r.deps.RunOnMain(func() {
-				r.EndLoading(e)
-				if r.ByID(e.spec.ID) != e || e.spec.Disabled {
+				r.endLoading(e)
+				if r.ByID(e.spec.ID) != e {
+					return
+				}
+				if e.spec.Disabled {
+					e.applyLifecycle(eventServiceUnloaded)
 					return
 				}
 				r.EnsureLoaded(e)
@@ -287,13 +293,13 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	}
 
 	page := view.Page()
-	r.setView(e, view)
-	r.TouchActivity(e, r.deps.Now())
-	e.applyLifecycle(eventWebViewCreated)
-	r.MarkLoaded(e)
 	if page != nil {
 		r.wirePage(e, page, mod)
 	}
+	r.setView(e, view)
+	r.TouchActivity(e, r.deps.Now())
+	e.applyLifecycle(eventWebViewCreated)
+	r.markLoaded(e)
 	r.deps.Status(fmt.Sprintf("Loaded %s (session %s)", e.spec.Name, e.spec.SessionName()))
 	log.Printf("service=%s session=%s event=loaded url=%s", e.spec.ID, e.spec.SessionName(), url)
 }
@@ -311,7 +317,7 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		log.Printf("service=%s event=mod_loaded id=%s version=%s", e.spec.ID, mod.Manifest.ID, mod.Manifest.Version)
 	}
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-		spec := r.Spec(e)
+		spec := r.specOf(e)
 		switch decideNavigation(spec, mod, navigationRequest{URL: req.URL, UserInitiated: req.UserInitiated, IsWindowOpen: true}) {
 		case navOpenPopup:
 			w, h := req.Width, req.Height
@@ -346,7 +352,7 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		return nil
 	})
 	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
-		spec := r.Spec(e)
+		spec := r.specOf(e)
 		if decideNavigation(spec, mod, navigationRequest{URL: ev.URL, UserInitiated: ev.UserInitiated}) != navOpenExternal {
 			return
 		}
@@ -423,7 +429,7 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 	if e == nil {
 		return
 	}
-	view := r.TakeView(e)
+	view := r.takeView(e)
 	var page *mygo.Page
 	if view != nil {
 		page = view.Page()
@@ -434,7 +440,7 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 			b.UnregisterPage(page)
 		}
 	}
-	r.MarkUnloaded(e)
+	r.markUnloaded(e)
 	e.pid.Set(0)
 	e.rssKB.Set(0)
 	e.audible.Set(false)
@@ -536,6 +542,24 @@ func (r *serviceRuntime) DoActive(fn func(*mygo.Page)) {
 
 func (r *serviceRuntime) activePeek() *serviceEntry {
 	return r.ByID(r.activeID.Peek())
+}
+
+func (r *serviceRuntime) ActivePeek() *serviceEntry { return r.activePeek() }
+
+// FallbackActive switches to the next Service after the active one is removed
+// or disabled, without leaving the current panel or focusing the page.
+func (r *serviceRuntime) FallbackActive(next *serviceEntry) {
+	if next == nil {
+		r.activeID.Set("")
+		return
+	}
+	now := r.deps.Now()
+	r.activeID.Set(next.spec.ID)
+	r.TouchActivity(next, now)
+	if next.lifecycle.State() == serviceCrashed {
+		r.Unload(next)
+	}
+	r.EnsureLoaded(next)
 }
 
 func (r *serviceRuntime) ReloadActive() {
@@ -645,11 +669,11 @@ func (r *serviceRuntime) PollResourcesAndIdle(now time.Time) {
 	for _, e := range r.IdleSuspendCandidates(now, r.deps.IdleSuspendMins()) {
 		entry := e
 		view := r.View(entry)
-		if view == nil || !r.BeginSuspend(entry) {
+		if view == nil || !r.beginSuspend(entry) {
 			continue
 		}
 		view.Page().Suspend(func(err error) {
-			defer r.EndSuspend(entry)
+			defer r.endSuspend(entry)
 			if err != nil {
 				log.Printf("service=%s event=idle_suspend_failed err=%v", entry.spec.ID, err)
 				return
@@ -774,7 +798,7 @@ func (r *serviceRuntime) AllocID(base string) string {
 	}
 }
 
-func (r *serviceRuntime) BeginLoading(e *serviceEntry) bool {
+func (r *serviceRuntime) beginLoading(e *serviceEntry) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e == nil || r.loading[e] {
@@ -784,7 +808,7 @@ func (r *serviceRuntime) BeginLoading(e *serviceEntry) bool {
 	return true
 }
 
-func (r *serviceRuntime) EndLoading(e *serviceEntry) {
+func (r *serviceRuntime) endLoading(e *serviceEntry) {
 	r.mu.Lock()
 	delete(r.loading, e)
 	r.mu.Unlock()
@@ -798,7 +822,7 @@ func (r *serviceRuntime) setView(e *serviceEntry, view serviceView) {
 	r.mu.Unlock()
 }
 
-func (r *serviceRuntime) TakeView(e *serviceEntry) serviceView {
+func (r *serviceRuntime) takeView(e *serviceEntry) serviceView {
 	r.mu.Lock()
 	view := e.view
 	e.view = nil
@@ -813,7 +837,7 @@ func (r *serviceRuntime) HasView(e *serviceEntry) bool {
 	return e != nil && e.view != nil
 }
 
-func (r *serviceRuntime) BeginSuspend(e *serviceEntry) bool {
+func (r *serviceRuntime) beginSuspend(e *serviceEntry) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e == nil || e.suspendPending {
@@ -823,7 +847,7 @@ func (r *serviceRuntime) BeginSuspend(e *serviceEntry) bool {
 	return true
 }
 
-func (r *serviceRuntime) EndSuspend(e *serviceEntry) {
+func (r *serviceRuntime) endSuspend(e *serviceEntry) {
 	if e == nil {
 		return
 	}
@@ -850,7 +874,7 @@ func (r *serviceRuntime) ViewKey(e *serviceEntry) uint64 {
 	return e.viewGen
 }
 
-func (r *serviceRuntime) MarkLoaded(e *serviceEntry) {
+func (r *serviceRuntime) markLoaded(e *serviceEntry) {
 	r.loaded.Update(func(cur []*serviceEntry) []*serviceEntry {
 		out := make([]*serviceEntry, len(cur)+1)
 		copy(out, cur)
@@ -859,7 +883,7 @@ func (r *serviceRuntime) MarkLoaded(e *serviceEntry) {
 	})
 }
 
-func (r *serviceRuntime) MarkUnloaded(e *serviceEntry) {
+func (r *serviceRuntime) markUnloaded(e *serviceEntry) {
 	r.loaded.Update(func(cur []*serviceEntry) []*serviceEntry {
 		out := make([]*serviceEntry, 0, len(cur))
 		for _, item := range cur {
