@@ -1,6 +1,50 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestAdblockCloseCancelsInFlightAndIsIdempotent(t *testing.T) {
+	c := newAdblockController()
+	ready := c.ReadyChan()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.mu.Lock()
+	c.cancel = cancel
+	c.mu.Unlock()
+
+	c.Close()
+
+	select {
+	case <-ready:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not close the ready channel")
+	}
+	select {
+	case <-ctx.Done():
+	default:
+		t.Fatal("Close did not cancel the in-flight context")
+	}
+
+	c.Close()
+
+	c.mu.Lock()
+	noCancel := c.cancel == nil
+	c.mu.Unlock()
+	if !noCancel {
+		t.Fatal("second Close left a cancel func behind")
+	}
+	select {
+	case <-ready:
+	default:
+		t.Fatal("second Close disturbed the closed ready channel")
+	}
+	if c.Pending(&serviceEntry{}, true) {
+		t.Fatal("Pending should be false after Close")
+	}
+}
 
 func TestMarkTimedOutOnlyCurrentChannel(t *testing.T) {
 	c := newAdblockController()

@@ -57,36 +57,40 @@ func (e *serviceEntry) applyLifecycle(ev serviceLifecycleEvent) {
 }
 
 type capatazApp struct {
-	win          *mygo.Window
-	tray         *mygo.Tray
-	bridge       *mods.Bridge
-	appCfg       services.AppConfig
-	runtime      *serviceRuntime
-	catalog      *serviceCatalog
-	adblock      *adblockController
-	cmdHeld      *ui.Signal[bool]
-	menuServices []*mygo.MenuItem
-	aboutOpen    *ui.Signal[bool]
-	switcher     *switcherState
-	panelMode    *ui.Signal[panelMode]
-	panels       *panelState
-	userAgent    string
-	navigated    *ui.Signal[int]
-	status       *ui.Signal[string]
-	quitting     bool
-	iconLoader   func(*serviceEntry, services.Spec)
+	win           *mygo.Window
+	tray          *mygo.Tray
+	bridge        *mods.Bridge
+	appCfg        services.AppConfig
+	runtime       *serviceRuntime
+	catalog       *serviceCatalog
+	adblock       *adblockController
+	cmdHeld       *ui.Signal[bool]
+	menuServices  []*mygo.MenuItem
+	aboutOpen     *ui.Signal[bool]
+	switcher      *switcherState
+	panelMode     *ui.Signal[panelMode]
+	panels        *panelState
+	userAgent     string
+	navigated     *ui.Signal[int]
+	status        *ui.Signal[string]
+	quitting      bool
+	iconLoader    func(*serviceEntry, services.Spec)
+	trayHost      *ui.Signal[bool]
+	trayHostCheck func() bool
 }
 
 func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 	app := &capatazApp{
-		appCfg:    cfg,
-		adblock:   newAdblockController(),
-		panelMode: ui.NewSignal(panelService),
-		userAgent: cfg.EffectiveUserAgent(),
-		navigated: ui.NewSignal(0),
-		cmdHeld:   ui.NewSignal(false),
-		aboutOpen: ui.NewSignal(false),
-		status:    ui.NewSignal("Ready"),
+		appCfg:        cfg,
+		adblock:       newAdblockController(),
+		panelMode:     ui.NewSignal(panelService),
+		userAgent:     cfg.EffectiveUserAgent(),
+		navigated:     ui.NewSignal(0),
+		cmdHeld:       ui.NewSignal(false),
+		aboutOpen:     ui.NewSignal(false),
+		status:        ui.NewSignal("Ready"),
+		trayHost:      ui.NewSignal(true),
+		trayHostCheck: defaultTrayHostCheck,
 	}
 	app.runtime = newServiceRuntime(specs, runtimeDeps{
 		Views:   windowViewFactory{win: func() *mygo.Window { return app.win }},
@@ -118,6 +122,10 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 	app.switcher = newSwitcherState()
 	app.iconLoader = app.loadIcon
 	return app
+}
+
+func (a *capatazApp) trayHostOK() bool {
+	return a.trayHost.Get()
 }
 
 func (a *capatazApp) updateTraySummary() {
@@ -593,6 +601,10 @@ func main() {
 	var stopOnce sync.Once
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		app.quitting = true
+		app.adblock.Close()
+		if app.tray != nil {
+			app.tray.Destroy()
+		}
 		stopOnce.Do(func() { close(stopMonitor) })
 	})
 
@@ -614,14 +626,22 @@ func main() {
 			Content:         ui.View(app.view),
 		})
 		app.win.OnClose(func(e *mygo.CloseEvent) {
-			if !app.quitting && app.appCfg.CloseToTray {
+			hostOK := app.trayHost.Peek()
+			if shouldHideOnClose(app.quitting, app.appCfg.CloseToTray, app.tray != nil, hostOK) {
 				e.PreventDefault()
 				app.win.Hide()
+				return
+			}
+			if !app.quitting && app.appCfg.CloseToTray {
+				log.Print("tray event=close_to_tray_skipped reason=no_tray_host")
 			}
 		})
 		app.win.OnBlur(func() { app.cmdHeld.Set(false) })
 		watchNativeModifier(app)
 		app.setupTray()
+		if app.trayHostCheck != nil {
+			app.trayHost.Set(app.trayHostCheck())
+		}
 		app.startAdBlock()
 		app.runtime.StartResourceMonitor(stopMonitor)
 

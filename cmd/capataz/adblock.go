@@ -57,6 +57,28 @@ func (c *adblockController) MarkTimedOut(ready chan struct{}) {
 	}
 }
 
+// Close tears the controller down at quit: in-flight list preparation is
+// invalidated and cancelled, and the ready channel is closed so no Service
+// stays parked waiting for filters that will never arrive.
+func (c *adblockController) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.gen++
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+	}
+	closeOnce(c.ready)
+}
+
+func closeOnce(ch chan struct{}) {
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
+}
+
 func (c *adblockController) Pending(e *serviceEntry, globalEnabled bool) bool {
 	if e == nil || !e.spec.EffectiveAdBlock(globalEnabled) || c.timedOut.Load() {
 		return false

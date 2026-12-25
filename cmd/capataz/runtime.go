@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"log"
-	"net/url"
 	"sync"
 	"time"
 
@@ -305,7 +304,8 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		log.Printf("service=%s event=mod_loaded id=%s version=%s", e.spec.ID, mod.Manifest.ID, mod.Manifest.Version)
 	}
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-		if mod != nil && mod.PopupAllowed(req.URL) {
+		switch decideNavigation(e.spec, mod, navigationRequest{URL: req.URL, UserInitiated: req.UserInitiated, IsWindowOpen: true}) {
+		case navOpenPopup:
 			w, h := req.Width, req.Height
 			if w <= 0 {
 				w = 560
@@ -319,23 +319,30 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 				Width:  w,
 				Height: h,
 			}
-		}
-		if e.spec.InAppAllowed(req.URL) {
+		case navLoadInPage:
 			target := req.URL
 			r.deps.RunOnMain(func() {
 				if err := page.LoadURL(target); err != nil {
 					log.Printf("service=%s event=in_app_nav_error url=%s err=%v", e.spec.ID, target, err)
 				}
 			})
-			return nil
-		}
-		if u, parseErr := url.Parse(req.URL); parseErr == nil && (u.Scheme == "http" || u.Scheme == "https") && req.UserInitiated {
+		case navOpenExternal:
 			if r.deps.OpenExternal != nil {
 				target := req.URL
 				go func() { r.deps.OpenExternal(target) }()
 			}
 		}
 		return nil
+	})
+	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
+		if decideNavigation(e.spec, mod, navigationRequest{URL: ev.URL, UserInitiated: ev.UserInitiated}) != navOpenExternal {
+			return
+		}
+		ev.PreventDefault()
+		if r.deps.OpenExternal != nil {
+			target := ev.URL
+			go func() { r.deps.OpenExternal(target) }()
+		}
 	})
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
 		grant := permissionGranted(req.Permissions)

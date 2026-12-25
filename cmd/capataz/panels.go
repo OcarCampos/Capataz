@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -803,6 +804,11 @@ func (a *capatazApp) settingsPanel() {
 		ui.Column().Style(settingsCardSt).Children(func() {
 			ui.Text("General").Style(s.FontSize(14), s.FontWeight(s.Semibold))
 			ui.Switch(a.panels.setCloseToTray, "Close window to system tray")
+			ui.Show(func() bool {
+				return runtime.GOOS == "linux" && a.panels.setCloseToTray.Get() && !a.trayHostOK()
+			}, func() {
+				ui.Text("No system tray host detected (on GNOME, enable AppIndicator support). Closing will quit Capataz.").Style(metaSt)
+			})
 			ui.Text("Default User-Agent").Style(fieldLabelSt)
 			ui.TextInput(a.panels.setUA).Placeholder(services.DefaultUserAgent()).Style(inputSt)
 			ui.Text("Global mods (comma-separated mod IDs enabled for all services)").Style(fieldLabelSt)
