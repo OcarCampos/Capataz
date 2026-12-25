@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/url"
+	"runtime"
+	"strings"
 
 	"github.com/EstebanForge/Capataz/internal/mods"
 	"github.com/EstebanForge/Capataz/internal/services"
@@ -44,21 +46,57 @@ func isWebURL(rawURL string) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
 }
 
+func isAuthURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	return isAuthHost(strings.ToLower(u.Hostname()))
+}
+
+func isAuthHost(host string) bool {
+	switch host {
+	case "accounts.google.com",
+		"myaccount.google.com",
+		"gds.google.com",
+		"ogs.google.com",
+		"accounts.youtube.com",
+		"id.atlassian.com",
+		"auth.atlassian.com",
+		"login.microsoftonline.com",
+		"login.live.com",
+		"account.microsoft.com",
+		"appleid.apple.com",
+		"id.getharvest.com":
+		return true
+	}
+	for _, suffix := range []string{".auth0.com", ".okta.com", ".oktapreview.com"} {
+		if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // decideNavigation resolves one navigation request against the Service's
-// in-app hosts and its Mod's popup hosts. window.open() requests and
-// Page.OnWillNavigate events follow different policies: window.open() has
-// no automatic path (popups spawned by scripts stay inert), while
-// OnWillNavigate must never break OAuth/SSO redirects that the page starts
-// on its own.
+// in-app hosts, common OAuth/SSO identity hosts, and its Mod's popup hosts.
 func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) navigationAction {
+	return decideNavigationForOS(spec, mod, req, runtime.GOOS)
+}
+
+// decideNavigationForOS applies platform-aware navigation policy. On Linux,
+// WebKitGTK's create-window signal often reports UserInitiated=false for
+// target="_blank" and SPA window.open clicks, so external http/https
+// window.open requests still open in the default browser.
+func decideNavigationForOS(spec services.Spec, mod *mods.Mod, req navigationRequest, goos string) navigationAction {
 	if req.IsWindowOpen {
 		if mod != nil && mod.PopupAllowed(req.URL) {
 			return navOpenPopup
 		}
-		if spec.InAppAllowed(req.URL) {
+		if spec.InAppAllowed(req.URL) || isAuthURL(req.URL) {
 			return navLoadInPage
 		}
-		if req.UserInitiated && isWebURL(req.URL) {
+		if isWebURL(req.URL) && (req.UserInitiated || goos == "linux") {
 			return navOpenExternal
 		}
 		return navIgnore
@@ -69,7 +107,7 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 	if !isWebURL(req.URL) {
 		return navAllow
 	}
-	if spec.InAppAllowed(req.URL) {
+	if spec.InAppAllowed(req.URL) || isAuthURL(req.URL) {
 		return navAllow
 	}
 	return navOpenExternal

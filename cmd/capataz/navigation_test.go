@@ -106,10 +106,16 @@ func TestDecideNavigationWindowOpen(t *testing.T) {
 			want: navOpenExternal,
 		},
 		{
-			name: "external link without user gesture is ignored",
+			name: "external link without user gesture is ignored on non-linux",
 			spec: spec, mod: nil,
 			req:  navigationRequest{URL: "https://example.com/", IsWindowOpen: true},
 			want: navIgnore,
+		},
+		{
+			name: "OAuth identity host loads in page on window.open",
+			spec: services.Spec{ID: "discord", URL: "https://discord.com/app"}, mod: nil,
+			req:  navigationRequest{URL: "https://accounts.google.com/o/oauth2/auth", UserInitiated: true, IsWindowOpen: true},
+			want: navLoadInPage,
 		},
 		{
 			name: "non-web scheme is ignored",
@@ -133,10 +139,17 @@ func TestDecideNavigationWindowOpen(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := decideNavigation(tc.spec, tc.mod, tc.req); got != tc.want {
-				t.Fatalf("decideNavigation() = %s, want %s", got, tc.want)
+			if got := decideNavigationForOS(tc.spec, tc.mod, tc.req, "darwin"); got != tc.want {
+				t.Fatalf("decideNavigationForOS(darwin) = %s, want %s", got, tc.want)
 			}
 		})
+	}
+
+	if got := decideNavigationForOS(spec, nil, navigationRequest{URL: "https://example.com/", IsWindowOpen: true}, "linux"); got != navOpenExternal {
+		t.Fatalf("linux window.open without user gesture = %s, want %s", got, navOpenExternal)
+	}
+	if got := decideNavigationForOS(spec, nil, navigationRequest{URL: "javascript:void(0)", IsWindowOpen: true}, "linux"); got != navIgnore {
+		t.Fatalf("linux window.open non-web scheme = %s, want %s", got, navIgnore)
 	}
 }
 
@@ -221,6 +234,24 @@ func TestDecideNavigationWillNavigate(t *testing.T) {
 			name: "empty spec sends user clicks to browser",
 			spec: services.Spec{}, mod: nil,
 			req:  navigationRequest{URL: "https://example.com/", UserInitiated: true},
+			want: navOpenExternal,
+		},
+		{
+			name: "OAuth login click stays in app even without in_app_hosts",
+			spec: services.Spec{ID: "discord", URL: "https://discord.com/app"}, mod: nil,
+			req:  navigationRequest{URL: "https://accounts.google.com/v3/signin", UserInitiated: true},
+			want: navAllow,
+		},
+		{
+			name: "Okta SSO click stays in app",
+			spec: services.Spec{ID: "jira", URL: "https://acme.atlassian.net/"}, mod: nil,
+			req:  navigationRequest{URL: "https://acme.okta.com/app/sso/saml", UserInitiated: true},
+			want: navAllow,
+		},
+		{
+			name: "auth host spoof suffix opens external",
+			spec: services.Spec{ID: "discord", URL: "https://discord.com/app"}, mod: nil,
+			req:  navigationRequest{URL: "https://accounts.google.com.evil.example/", UserInitiated: true},
 			want: navOpenExternal,
 		},
 	}
