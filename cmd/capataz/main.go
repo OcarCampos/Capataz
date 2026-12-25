@@ -39,6 +39,7 @@ type serviceEntry struct {
 	pid            *ui.Signal[int]
 	rssKB          *ui.Signal[int64]
 	lastActiveAt   time.Time
+	layoutGen      uint64
 	suspendPending bool
 	lifecycle      serviceLifecycle
 }
@@ -113,9 +114,10 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 		OnNavigated: func() {
 			app.navigated.Update(func(n int) int { return n + 1 })
 		},
-		OpenExternal: func(target string) { _ = mygo.Shell.OpenExternal(target) },
-		ParentWindow: func() *mygo.Window { return app.win },
-		CanLoad:      func() bool { return app.win != nil },
+		OpenExternal:     func(target string) { _ = mygo.Shell.OpenExternal(target) },
+		ParentWindow:     func() *mygo.Window { return app.win },
+		CanLoad:          func() bool { return app.win != nil },
+		SyncHiddenResize: syncHiddenWebViewResize,
 	})
 	app.catalog = newServiceCatalog(app.runtime)
 	app.panels = newPanelState(app.runtime.Snapshot(), cfg, app.runtime.RailEntries())
@@ -655,6 +657,7 @@ func main() {
 			log.Print("tray event=close_to_tray_skipped reason=no_tray_host")
 		})
 		app.win.OnBlur(func() { app.cmdHeld.Set(false) })
+		app.win.OnResize(func() { app.runtime.NoteWindowResized() })
 		watchNativeModifier(app)
 		app.setupTray()
 		app.refreshTrayHost()

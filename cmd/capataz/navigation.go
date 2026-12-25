@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/url"
-	"runtime"
 	"strings"
 
 	"github.com/EstebanForge/Capataz/internal/mods"
@@ -55,9 +54,11 @@ func isAuthURL(rawURL string) bool {
 }
 
 func isAuthHost(host string) bool {
+	if isGoogleRegionalHost(host, "accounts.google.") || isGoogleRegionalHost(host, "consent.google.") {
+		return true
+	}
 	switch host {
-	case "accounts.google.com",
-		"myaccount.google.com",
+	case "myaccount.google.com",
 		"gds.google.com",
 		"ogs.google.com",
 		"accounts.youtube.com",
@@ -78,17 +79,34 @@ func isAuthHost(host string) bool {
 	return false
 }
 
+// isGoogleRegionalHost matches Google auth hosts across country TLDs such as
+// accounts.google.com, accounts.google.cl, accounts.google.co.uk, or
+// accounts.google.com.ar, while rejecting spoofed suffixes like
+// accounts.google.evil.example.
+func isGoogleRegionalHost(host, prefix string) bool {
+	if !strings.HasPrefix(host, prefix) {
+		return false
+	}
+	tld := host[len(prefix):]
+	if tld == "com" || isTwoLetterAlpha(tld) {
+		return true
+	}
+	if strings.HasPrefix(tld, "co.") && isTwoLetterAlpha(tld[3:]) {
+		return true
+	}
+	if strings.HasPrefix(tld, "com.") && isTwoLetterAlpha(tld[4:]) {
+		return true
+	}
+	return false
+}
+
+func isTwoLetterAlpha(s string) bool {
+	return len(s) == 2 && s[0] >= 'a' && s[0] <= 'z' && s[1] >= 'a' && s[1] <= 'z'
+}
+
 // decideNavigation resolves one navigation request against the Service's
 // in-app hosts, common OAuth/SSO identity hosts, and its Mod's popup hosts.
 func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) navigationAction {
-	return decideNavigationForOS(spec, mod, req, runtime.GOOS)
-}
-
-// decideNavigationForOS applies platform-aware navigation policy. On Linux,
-// WebKitGTK's create-window signal often reports UserInitiated=false for
-// target="_blank" and SPA window.open clicks, so external http/https
-// window.open requests still open in the default browser.
-func decideNavigationForOS(spec services.Spec, mod *mods.Mod, req navigationRequest, goos string) navigationAction {
 	if req.IsWindowOpen {
 		if mod != nil && mod.PopupAllowed(req.URL) {
 			return navOpenPopup
@@ -96,7 +114,7 @@ func decideNavigationForOS(spec services.Spec, mod *mods.Mod, req navigationRequ
 		if spec.InAppAllowed(req.URL) || isAuthURL(req.URL) {
 			return navLoadInPage
 		}
-		if isWebURL(req.URL) && (req.UserInitiated || goos == "linux") {
+		if req.UserInitiated && isWebURL(req.URL) {
 			return navOpenExternal
 		}
 		return navIgnore

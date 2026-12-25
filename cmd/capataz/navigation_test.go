@@ -106,7 +106,7 @@ func TestDecideNavigationWindowOpen(t *testing.T) {
 			want: navOpenExternal,
 		},
 		{
-			name: "external link without user gesture is ignored on non-linux",
+			name: "external link without user gesture is ignored",
 			spec: spec, mod: nil,
 			req:  navigationRequest{URL: "https://example.com/", IsWindowOpen: true},
 			want: navIgnore,
@@ -139,17 +139,10 @@ func TestDecideNavigationWindowOpen(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := decideNavigationForOS(tc.spec, tc.mod, tc.req, "darwin"); got != tc.want {
-				t.Fatalf("decideNavigationForOS(darwin) = %s, want %s", got, tc.want)
+			if got := decideNavigation(tc.spec, tc.mod, tc.req); got != tc.want {
+				t.Fatalf("decideNavigation() = %s, want %s", got, tc.want)
 			}
 		})
-	}
-
-	if got := decideNavigationForOS(spec, nil, navigationRequest{URL: "https://example.com/", IsWindowOpen: true}, "linux"); got != navOpenExternal {
-		t.Fatalf("linux window.open without user gesture = %s, want %s", got, navOpenExternal)
-	}
-	if got := decideNavigationForOS(spec, nil, navigationRequest{URL: "javascript:void(0)", IsWindowOpen: true}, "linux"); got != navIgnore {
-		t.Fatalf("linux window.open non-web scheme = %s, want %s", got, navIgnore)
 	}
 }
 
@@ -241,6 +234,24 @@ func TestDecideNavigationWillNavigate(t *testing.T) {
 			spec: services.Spec{ID: "discord", URL: "https://discord.com/app"}, mod: nil,
 			req:  navigationRequest{URL: "https://accounts.google.com/v3/signin", UserInitiated: true},
 			want: navAllow,
+		},
+		{
+			name: "regional Google SetSID host stays in app",
+			spec: services.Spec{ID: "google-calendar", URL: "https://calendar.google.com/"}, mod: nil,
+			req:  navigationRequest{URL: "https://accounts.google.cl/accounts/SetSID?ssdc=1", UserInitiated: true},
+			want: navAllow,
+		},
+		{
+			name: "regional Google co.uk host stays in app",
+			spec: services.Spec{ID: "google-calendar", URL: "https://calendar.google.com/"}, mod: nil,
+			req:  navigationRequest{URL: "https://accounts.google.co.uk/accounts/SetSID", UserInitiated: true},
+			want: navAllow,
+		},
+		{
+			name: "spoofed Google regional suffix opens external",
+			spec: services.Spec{ID: "google-calendar", URL: "https://calendar.google.com/"}, mod: nil,
+			req:  navigationRequest{URL: "https://accounts.google.evil.example/accounts/SetSID", UserInitiated: true},
+			want: navOpenExternal,
 		},
 		{
 			name: "Okta SSO click stays in app",

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
@@ -62,23 +63,24 @@ type modBridge interface {
 }
 
 type runtimeDeps struct {
-	Views           webViewFactory
-	Adblock         adblockGate
-	Bridge          func() modBridge
-	LoadMod         func(serviceID string) (*mods.Mod, error)
-	GlobalPreload   func(serviceURL string) string
-	Status          func(string)
-	RunOnMain       func(func())
-	Now             func() time.Time
-	AdBlockEnabled  func() bool
-	IdleSuspendMins func() int
-	UserAgent       func() string
-	OnActivated     func()
-	OnUnreadChanged func()
-	OnNavigated     func()
-	OpenExternal    func(string)
-	ParentWindow    func() *mygo.Window
-	CanLoad         func() bool
+	Views            webViewFactory
+	Adblock          adblockGate
+	Bridge           func() modBridge
+	LoadMod          func(serviceID string) (*mods.Mod, error)
+	GlobalPreload    func(serviceURL string) string
+	Status           func(string)
+	RunOnMain        func(func())
+	Now              func() time.Time
+	AdBlockEnabled   func() bool
+	IdleSuspendMins  func() int
+	UserAgent        func() string
+	OnActivated      func()
+	OnUnreadChanged  func()
+	OnNavigated      func()
+	OpenExternal     func(string)
+	ParentWindow     func() *mygo.Window
+	CanLoad          func() bool
+	SyncHiddenResize func(page *mygo.Page)
 }
 
 // serviceRuntime is the deep module that owns Service state: entries, the
@@ -88,6 +90,7 @@ type serviceRuntime struct {
 	entries     []*serviceEntry
 	byID        map[string]*serviceEntry
 	loading     map[*serviceEntry]bool
+	resizeGen   uint64
 	railEntries *ui.Signal[[]*serviceEntry]
 	loaded      *ui.Signal[[]*serviceEntry]
 	activeID    *ui.Signal[string]
@@ -332,18 +335,23 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 				}
 			})
 		case navOpenExternal:
+			log.Printf("service=%s event=open_external source=window_open user_initiated=%v url=%s", spec.ID, req.UserInitiated, req.URL)
 			if r.deps.OpenExternal != nil {
 				target := req.URL
 				go func() { r.deps.OpenExternal(target) }()
 			}
+		case navIgnore:
+			log.Printf("service=%s event=window_open_ignored user_initiated=%v url=%s", spec.ID, req.UserInitiated, req.URL)
 		}
 		return nil
 	})
 	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
-		if decideNavigation(r.Spec(e), mod, navigationRequest{URL: ev.URL, UserInitiated: ev.UserInitiated}) != navOpenExternal {
+		spec := r.Spec(e)
+		if decideNavigation(spec, mod, navigationRequest{URL: ev.URL, UserInitiated: ev.UserInitiated}) != navOpenExternal {
 			return
 		}
 		ev.PreventDefault()
+		log.Printf("service=%s event=open_external source=will_navigate user_initiated=%v url=%s", spec.ID, ev.UserInitiated, ev.URL)
 		if r.deps.OpenExternal != nil {
 			target := ev.URL
 			go func() { r.deps.OpenExternal(target) }()
@@ -460,8 +468,57 @@ func (r *serviceRuntime) Activate(e *serviceEntry) {
 		r.deps.Status("Resumed " + e.spec.Name)
 	}
 	if view != nil {
+		if r.consumeStaleResize(e) && r.deps.SyncHiddenResize != nil {
+			r.deps.SyncHiddenResize(view.Page())
+		}
 		view.Focus()
 	}
+}
+
+func (r *serviceRuntime) NoteWindowResized() {
+	active := r.activePeek()
+	r.mu.Lock()
+	r.resizeGen++
+	if active != nil {
+		active.layoutGen = r.resizeGen
+	}
+	r.mu.Unlock()
+}
+
+func (r *serviceRuntime) consumeStaleResize(e *serviceEntry) bool {
+	if e == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e.layoutGen == r.resizeGen {
+		return false
+	}
+	e.layoutGen = r.resizeGen
+	return true
+}
+
+// syncHiddenWebViewResize nudges WebKitGTK on Linux when a hidden Service
+// becomes visible after a window resize, forcing WebKit to relayout and
+// repaint its viewport tiles at the new dimensions.
+func syncHiddenWebViewResize(page *mygo.Page) {
+	if runtime.GOOS != "linux" || page == nil {
+		return
+	}
+	time.AfterFunc(30*time.Millisecond, func() {
+		mygo.RunOnMain(func() {
+			z := page.ZoomFactor()
+			if z <= 0 {
+				z = 1.0
+			}
+			page.SetZoomFactor(z * 1.001)
+			time.AfterFunc(30*time.Millisecond, func() {
+				mygo.RunOnMain(func() {
+					page.SetZoomFactor(z)
+				})
+			})
+		})
+	})
 }
 
 func (r *serviceRuntime) CanNav(fn func(*mygo.Page) bool) bool {
@@ -737,6 +794,7 @@ func (r *serviceRuntime) setView(e *serviceEntry, view serviceView) {
 	r.mu.Lock()
 	e.view = view
 	e.viewGen++
+	e.layoutGen = r.resizeGen
 	r.mu.Unlock()
 }
 
